@@ -16,8 +16,19 @@ from .solver import SolverConfig, optimize_fleet
 from .diff import apply_rewrites, generate_unified_diff
 
 
+def _sparkline_blocks() -> str:
+    unicode_blocks = " ▂▃▄▅▆▇█"
+    encoding = getattr(sys.stdout, "encoding", None)
+    if encoding:
+        try:
+            unicode_blocks.encode(encoding)
+        except (UnicodeEncodeError, LookupError):
+            return " .:-=+*#"
+    return unicode_blocks
+
+
 def _ascii_sparkline(values: List[float], width: int = 48) -> str:
-    blocks = " ▂▃▄▅▆▇█"
+    blocks = _sparkline_blocks()
     if not values:
         return ""
     step = max(1, len(values) // width)
@@ -52,14 +63,19 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     args = parser.parse_args(argv)
     if args.manifest == "-":
-        raw = sys.stdin.read()
+        try:
+            raw = sys.stdin.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"cronphase: cannot read stdin: {exc}", file=sys.stderr)
+            return 1
         fname = "stdin.crontab"
     else:
         try:
             with open(args.manifest, "r", encoding="utf-8") as f:
                 raw = f.read()
-        except OSError as exc:
-            print(f"cronphase: cannot read '{args.manifest}': {exc.strerror or exc}", file=sys.stderr)
+        except (OSError, UnicodeDecodeError) as exc:
+            reason = getattr(exc, "strerror", None) or str(exc)
+            print(f"cronphase: cannot read '{args.manifest}': {reason}", file=sys.stderr)
             return 1
         fname = os.path.basename(args.manifest) or args.manifest
 

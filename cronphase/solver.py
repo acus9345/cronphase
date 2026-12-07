@@ -92,15 +92,15 @@ def _allowed_hours_for_job(job: ScheduledJob, cfg: SolverConfig) -> List[int]:
     return list(job.cron.hours)
 
 
-def _hour_fields_for_job(job: ScheduledJob, period: int, cfg: SolverConfig) -> List[str]:
+def _hour_fields_for_job(job: ScheduledJob, cfg: SolverConfig) -> List[str]:
     """Returns valid cron hour-field strings respecting @window and daily window bounds."""
     allowed_hours = _allowed_hours_for_job(job, cfg)
     h_period = _detect_hour_period(job.cron.hours)
 
-    if period == 60 and len(job.cron.hours) == 1 and allowed_hours:
+    if len(job.cron.hours) == 1 and allowed_hours:
         return [str(h) for h in allowed_hours]
 
-    if period == 60 and h_period is not None:
+    if h_period is not None:
         has_explicit_window = job.window_start_hour is not None and job.window_end_hour is not None
         allowed_set = set(allowed_hours)
         hour_fields: List[str] = []
@@ -177,15 +177,18 @@ def optimize_fleet(
 
 def _candidate_expressions(job: ScheduledJob, cfg: SolverConfig) -> List[CronExpression]:
     period = _detect_minute_period(job.cron.minutes)
-    if period is None or period <= 1:
+    m_fields = (
+        [_build_shifted_minute_field(period, m_phase) for m_phase in range(0, period)]
+        if period is not None and period > 1
+        else [job.cron.minute_field]
+    )
+    hour_fields = _hour_fields_for_job(job, cfg)
+    if len(m_fields) == 1 and len(hour_fields) == 1 and hour_fields[0] == job.cron.hour_field:
         return [job.cron]
 
-    hour_fields = _hour_fields_for_job(job, period, cfg)
     candidates: List[CronExpression] = []
-
     for h_field in hour_fields:
-        for m_phase in range(0, period):
-            m_field = _build_shifted_minute_field(period, m_phase)
+        for m_field in m_fields:
             expr_str = f"{m_field} {h_field} {job.cron.dom_field} {job.cron.month_field} {job.cron.dow_field}"
             candidates.append(CronExpression.parse(expr_str))
 
@@ -197,16 +200,18 @@ def _apply_hash_splay(jobs: List[ScheduledJob], cfg: SolverConfig) -> None:
         if job.locked:
             continue
         period = _detect_minute_period(job.cron.minutes)
-        if not period or period <= 1:
-            continue
         h_val = _fnv1a_32(f"{job.name}:{job.command}")
-        m_phase = h_val % period
-        m_field = _build_shifted_minute_field(period, m_phase)
-        hour_fields = _hour_fields_for_job(job, period, cfg)
+        if period and period > 1:
+            m_field = _build_shifted_minute_field(period, h_val % period)
+        else:
+            m_field = job.cron.minute_field
+        hour_fields = _hour_fields_for_job(job, cfg)
         h_field = hour_fields[(h_val >> 8) % len(hour_fields)]
-        job.cron = CronExpression.parse(
+        candidate = CronExpression.parse(
             f"{m_field} {h_field} {job.cron.dom_field} {job.cron.month_field} {job.cron.dow_field}"
         )
+        if (candidate.minutes, candidate.hours) != (job.cron.minutes, job.cron.hours):
+            job.cron = candidate
 
 
 def _apply_prime_splay(jobs: List[ScheduledJob], cfg: SolverConfig) -> None:
@@ -216,15 +221,17 @@ def _apply_prime_splay(jobs: List[ScheduledJob], cfg: SolverConfig) -> None:
         if job.locked:
             continue
         period = _detect_minute_period(job.cron.minutes)
-        if not period or period <= 1:
-            continue
-        m_phase = ((idx + 1) * prime_stride) % period
-        m_field = _build_shifted_minute_field(period, m_phase)
-        hour_fields = _hour_fields_for_job(job, period, cfg)
+        if period and period > 1:
+            m_field = _build_shifted_minute_field(period, ((idx + 1) * prime_stride) % period)
+        else:
+            m_field = job.cron.minute_field
+        hour_fields = _hour_fields_for_job(job, cfg)
         h_field = hour_fields[((idx + 1) * prime_hour_stride) % len(hour_fields)]
-        job.cron = CronExpression.parse(
+        candidate = CronExpression.parse(
             f"{m_field} {h_field} {job.cron.dom_field} {job.cron.month_field} {job.cron.dow_field}"
         )
+        if (candidate.minutes, candidate.hours) != (job.cron.minutes, job.cron.hours):
+            job.cron = candidate
 
 
 def _apply_minimax_solver(

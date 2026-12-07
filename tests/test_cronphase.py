@@ -195,6 +195,98 @@ on:
             rc_gate = cli_main(["examples/prod.crontab", "--max-crest-factor", "2.5"])
         self.assertEqual(rc_gate, 2)
 
+    def test_subhourly_and_nonperiodic_window_constraints(self):
+        for strat in ("anneal", "fnv-hash", "prime-splay"):
+            jobs = parse_manifest(
+                "*/15 0 * * * /bin/a.sh # @name=a @window=02-04\n"
+                "0,30 */12 * * * /bin/b.sh # @name=b @window=02-16\n"
+                "5,20 0 * * * /bin/c.sh # @name=c @window=02-04\n"
+            )
+            opt, rw, _, _ = optimize_fleet(jobs, SolverConfig(strategy=strat))
+            self.assertTrue(all(2 <= h <= 4 for h in opt[0].cron.hours), (strat, opt[0].cron.hours))
+            self.assertEqual(len(opt[0].cron.firing_minutes_in_day()), 4)
+            self.assertTrue(all(2 <= h <= 16 for h in opt[1].cron.hours), (strat, opt[1].cron.hours))
+            self.assertEqual(len(opt[1].cron.firing_minutes_in_day()), 4)
+            self.assertTrue(all(2 <= h <= 4 for h in opt[2].cron.hours), (strat, opt[2].cron.hours))
+            self.assertEqual(opt[2].cron.minutes, (5, 20))
+            rw_ids = {r.job_id for r in rw}
+            for orig, new in zip(jobs, opt):
+                if orig.id not in rw_ids:
+                    self.assertEqual(new.cron.raw, orig.cron.raw)
+
+    def test_derive_job_name_strips_full_annotations(self):
+        jobs = parse_manifest(
+            "0 0 * * * /usr/local/bin/db_sync.sh # @weight=4.5 @window=00:00-04:00\n"
+            "0 1 * * * /usr/local/bin/db_sync.sh # Nightly DB sync @weight=4.5 @window=00:00-04:00\n"
+        )
+        self.assertEqual(jobs[0].name, "db_sync")
+        self.assertEqual(jobs[1].name, "nightly-db-sync")
+
+    def test_yaml_k8s_classification_invalid_isolation_and_names(self):
+        k8s_yaml = """
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: broken-template-job
+spec:
+  # @duration=99m
+  schedule: "{{ .Values.schedule }}"
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: first-k8s-job
+spec:
+  schedule: "*/15 * * * *" # cron: syncs orders
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: second-k8s-job
+spec:
+  schedule: "*/15 * * * *"
+"""
+        jobs = parse_manifest(k8s_yaml)
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[0].source_format, "k8s")
+        self.assertEqual(jobs[0].name, "first-k8s-job")
+        self.assertNotEqual(jobs[0].duration_min, 99)
+        self.assertEqual(jobs[1].source_format, "k8s")
+        self.assertEqual(jobs[1].name, "second-k8s-job")
+
+        gh_yaml = """
+name: "CI / Nightly (Prod)"
+on:
+  schedule:
+    - cron: '0 * * * *'
+"""
+        gh_jobs = parse_manifest(gh_yaml)
+        self.assertEqual(len(gh_jobs), 1)
+        self.assertEqual(gh_jobs[0].source_format, "github")
+        self.assertEqual(gh_jobs[0].name, "CI / Nightly (Prod)")
+
+    def test_cli_cp1252_sparkline_fallback_and_decode_error(self):
+        import tempfile
+
+        raw_bytes = io.BytesIO()
+        wrapper = io.TextIOWrapper(raw_bytes, encoding="cp1252")
+        with contextlib.redirect_stdout(wrapper):
+            rc = cli_main(["examples/prod.crontab", "--optimize"])
+        wrapper.flush()
+        self.assertEqual(rc, 0)
+        text = raw_bytes.getvalue().decode("cp1252")
+        self.assertIn("WAVEFORM   | [", text)
+        self.assertIn("DE-PHASED  | [", text)
+
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            tf.write(b"\xff\xfe\x00\x81")
+            bad_path = tf.name
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc_bad = cli_main([bad_path])
+            self.assertEqual(rc_bad, 1)
+        finally:
+            os.unlink(bad_path)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -336,7 +336,9 @@ def _parse_crontab(lines: List[str]) -> List[ScheduledJob]:
     return jobs
 
 
-_YAML_NAME_RE = re.compile(r"""^name:\s*['"]?([A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+)*)['"]?""")
+_YAML_NAME_RE = re.compile(
+    r"""^name:\s*(?:'([^']+)'|"([^"]+)"|([^#\r\n]+?))\s*(?:#.*)?$"""
+)
 _YAML_SCHED_RE = re.compile(
     r"""^(?:schedule|-\s*cron):\s*['"]?(@[a-zA-Z]+|[^'"#]+?)['"]?\s*(?:#(.*))?$"""
 )
@@ -362,16 +364,21 @@ def _parse_yaml_schedules(lines: List[str]) -> List[ScheduledJob]:
 
         name_m = _YAML_NAME_RE.match(stripped)
         if name_m and not current_name:
-            current_name = name_m.group(1).strip()
+            raw_name = next((g for g in name_m.groups() if g is not None), "")
+            if raw_name.strip():
+                current_name = raw_name.strip()
 
         sched_m = _YAML_SCHED_RE.match(stripped)
         if sched_m:
             expr_str = sched_m.group(1).strip()
             inline_c = (sched_m.group(2) or "").strip()
-            fmt = "github" if stripped.startswith("-") or "cron:" in stripped else "k8s"
+            fmt = "github" if re.match(r"^-\s*cron:", stripped) else "k8s"
             try:
                 cron = CronExpression.parse(expr_str)
             except ValueError:
+                if fmt == "k8s":
+                    current_name = None
+                current_comment = ""
                 continue
 
             full_meta_text = f"{current_comment} {inline_c}".strip()
@@ -404,7 +411,11 @@ def _parse_yaml_schedules(lines: List[str]) -> List[ScheduledJob]:
 
 
 def _derive_job_name(command: str, comment: str, index: int) -> str:
-    clean_c = re.sub(r"@[a-zA-Z0-9_=-]+", "", comment).strip(" -:#")
+    clean_c = re.sub(
+        r"@(?:duration|weight|resource|window|name|id)=[^\s#]+|@lock\b",
+        "",
+        comment,
+    ).strip(" -:#")
     if clean_c and len(clean_c) <= 36:
         return re.sub(r"\s+", "-", clean_c.lower())
     tokens = [
