@@ -39,6 +39,17 @@ def _ascii_sparkline(values: List[float], width: int = 48) -> str:
     return "".join(blocks[min(len(blocks) - 1, int((v / hi) * (len(blocks) - 1)))] for v in bucketed)
 
 
+def _write_patch(text: str) -> None:
+    """Writes the patch as UTF-8 with its own line endings, whatever the platform's defaults are."""
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is None:
+        sys.stdout.write(text)
+        return
+    sys.stdout.flush()
+    buffer.write(text.encode("utf-8"))
+    buffer.flush()
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cronphase",
@@ -64,14 +75,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     if args.manifest == "-":
         try:
-            raw = sys.stdin.read()
+            buffer = getattr(sys.stdin, "buffer", None)
+            raw = buffer.read().decode("utf-8") if buffer else sys.stdin.read()
         except (OSError, UnicodeDecodeError) as exc:
             print(f"cronphase: cannot read stdin: {exc}", file=sys.stderr)
             return 1
         fname = "stdin.crontab"
     else:
         try:
-            with open(args.manifest, "r", encoding="utf-8") as f:
+            with open(args.manifest, "r", encoding="utf-8", newline="") as f:
                 raw = f.read()
         except (OSError, UnicodeDecodeError) as exc:
             reason = getattr(exc, "strerror", None) or str(exc)
@@ -145,7 +157,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.diff and rewrites:
             print("\n" + "-" * 74)
             rewritten_text = apply_rewrites(raw, jobs, rewrites)
-            print(generate_unified_diff(raw, rewritten_text, filename=fname).rstrip())
+            _write_patch(generate_unified_diff(raw, rewritten_text, filename=fname))
 
     active_sim = after_sim if (args.optimize or args.diff) else before_sim
     if args.max_crest_factor is not None and active_sim.crest_factor > args.max_crest_factor:

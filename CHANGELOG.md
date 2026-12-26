@@ -6,6 +6,14 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `--diff` patches apply with `git apply` on Windows, and for files with CRLF or no final newline,
+  non-ASCII text, or blank lines after the last change.
+- `@window=00:00-04:00` ends at 04:00. Jobs could be moved to as late as 04:59.
+- A job on fixed days with a window across midnight stays in the same night.
+- `@duration` understands `1h`, `90s`, `1h30m` and `2.5m`. They were read as 1, 90, 130 and 25 minutes.
+
 ## [0.2.2] - 2026-12-21
 
 ### Fixed

@@ -41,8 +41,9 @@ def generate_unified_diff(
     rewritten_text: str,
     filename: str = "crontab",
 ) -> str:
-    orig_lines = [ln if ln.endswith("\n") else ln + "\n" for ln in original_text.splitlines()]
-    new_lines = [ln if ln.endswith("\n") else ln + "\n" for ln in rewritten_text.splitlines()]
+    # Keep each line's own ending: git apply compares them byte for byte.
+    orig_lines = re.findall(r"[^\n]*\n|[^\n]+", original_text)
+    new_lines = re.findall(r"[^\n]*\n|[^\n]+", rewritten_text)
     diff = difflib.unified_diff(
         orig_lines,
         new_lines,
@@ -50,4 +51,4 @@ def generate_unified_diff(
         tofile=f"b/{filename}",
         lineterm="\n",
     )
-    return "".join(diff)
+    return "".join(ln if ln.endswith("\n") else ln + "\n\\ No newline at end of file\n" for ln in diff)

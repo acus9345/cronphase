@@ -79,7 +79,13 @@ def _allowed_hours_for_job(job: ScheduledJob, cfg: SolverConfig) -> List[int]:
         s, e = job.window_start_hour, job.window_end_hour
         if s <= e:
             return list(range(s, e + 1))
-        return list(range(s, 24)) + list(range(0, e + 1))
+        evening, morning = list(range(s, 24)), list(range(0, e + 1))
+        if job.cron.dom_restricted or job.cron.dow_restricted:
+            # On fixed days, crossing midnight would move the job into another night's window.
+            for side in (evening, morning):
+                if set(job.cron.hours) <= set(side):
+                    return side
+        return evening + morning
 
     if not cfg.preserve_hours_for_daily and len(job.cron.hours) == 1 and len(job.cron.minutes) == 1:
         orig_h = job.cron.hours[0]

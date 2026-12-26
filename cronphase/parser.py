@@ -6,6 +6,7 @@ and inline or heuristic job metadata (@duration, @weight, @window, @lock, @resou
 
 from __future__ import annotations
 import dataclasses
+import math
 import re
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -231,11 +232,19 @@ def parse_manifest(content: str) -> List[ScheduledJob]:
 
 
 def _parse_window_hours(window_str: str) -> Tuple[Optional[int], Optional[int]]:
-    wm = re.match(r"(\d{1,2})(?::\d{2})?-(\d{1,2})(?::\d{2})?", window_str)
+    """Returns the first and last hour a job may start in. "01-05" names hours, "01:00-05:00" times."""
+    wm = re.match(r"(\d{1,2})(?::(\d{2}))?-(\d{1,2})(?::(\d{2}))?", window_str)
     if not wm:
         return None, None
     start_h = int(wm.group(1))
-    end_h = int(wm.group(2))
+    end_h = int(wm.group(3))
+    if wm.group(2) and wm.group(4):
+        # The end is a point in time: only hours that lie completely inside the window count.
+        start_min = start_h * 60 + int(wm.group(2))
+        end_min = start_min + (end_h * 60 + int(wm.group(4)) - start_min) % 1440
+        first, last = -(-start_min // 60), end_min // 60 - 1
+        if first <= last:
+            return first % 24, last % 24
     if end_h == 24:
         win_start = 0 if start_h == 24 else start_h % 24
         win_end = 23
@@ -245,6 +254,15 @@ def _parse_window_hours(window_str: str) -> Tuple[Optional[int], Optional[int]]:
     return win_start, win_end
 
 
+def _parse_duration_minutes(text: str) -> Optional[int]:
+    """Parses "8m", "8", "1h30m" or "90s" into whole minutes, rounded up."""
+    seconds = 0.0
+    matches = re.findall(r"(\d+(?:\.\d+)?)\s*([a-z]*)", text.lower())
+    for value, unit in matches:
+        seconds += float(value) * (3600 if unit.startswith("h") else 1 if unit.startswith("s") else 60)
+    return math.ceil(seconds / 60) if matches else None
+
+
 def _apply_job_metadata(
     meta: Dict[str, str],
     dur: int,
@@ -252,9 +270,9 @@ def _apply_job_metadata(
     resource: str,
 ) -> Tuple[int, float, str, Optional[int], Optional[int]]:
     if "duration" in meta:
-        dur_val = re.sub(r"[^0-9]", "", meta["duration"])
-        if dur_val:
-            dur = max(1, min(180, int(dur_val)))
+        dur_val = _parse_duration_minutes(meta["duration"])
+        if dur_val is not None:
+            dur = max(1, min(180, dur_val))
     if "weight" in meta:
         try:
             weight = max(0.5, min(25.0, float(meta["weight"])))

@@ -1,6 +1,9 @@
 import contextlib
 import io
 import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from cronphase.parser import CronExpression, parse_manifest
 from cronphase.engine import simulate_day
@@ -214,6 +217,57 @@ on:
                 if orig.id not in rw_ids:
                     self.assertEqual(new.cron.raw, orig.cron.raw)
 
+    def test_window_with_times_ends_at_the_given_time(self):
+        def window(text):
+            job = parse_manifest(f"0 1 * * * /bin/a.sh # @window={text}\n")[0]
+            return job.window_start_hour, job.window_end_hour
+
+        self.assertEqual(window("00:00-04:00"), (0, 3))
+        self.assertEqual(window("01:30-05:15"), (2, 4))
+        self.assertEqual(window("22:00-02:00"), (22, 1))
+        self.assertEqual(window("02:15-02:45"), (2, 2))
+        self.assertEqual(window("00-04"), (0, 4))
+
+    def test_window_across_midnight_keeps_the_night_of_fixed_days(self):
+        for strat in ("anneal", "fnv-hash", "prime-splay"):
+            for hour, expected in ((23, {22, 23}), (1, {0, 1, 2})):
+                raw = "".join(f"0 {hour} * * 1 /bin/{i}.sh # @window=22-02 @duration=50m\n" for i in range(8))
+                opt, _, _, _ = optimize_fleet(parse_manifest(raw), SolverConfig(strategy=strat))
+                self.assertLessEqual({j.cron.hours[0] for j in opt}, expected, (strat, hour))
+
+    def test_duration_units(self):
+        for text, minutes in (("1h", 60), ("90s", 2), ("1h30m", 90), ("2.5m", 3), ("8", 8), ("15min", 15)):
+            job = parse_manifest(f"0 0 * * * /bin/a.sh # @duration={text}\n")[0]
+            self.assertEqual(job.duration_min, minutes, text)
+
+    def test_diff_output_applies_with_git(self):
+        jobs = "0 * * * * /bin/a.sh\n0 * * * * /bin/b.sh"
+        cases = {
+            "lf": f"{jobs}\n",
+            "crlf": f"{jobs}\n".replace("\n", "\r\n"),
+            "no-final-newline": jobs,
+            "blank-lines-at-end": f"{jobs}\n\n\n",
+            "non-ascii": f"# caf\u00e9 \u65e5\u672c \u2014\n{jobs}\n",
+        }
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name, text in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "jobs.crontab")
+                with open(path, "wb") as f:
+                    f.write(text.encode("utf-8"))
+                result = subprocess.run(
+                    [sys.executable, "-m", "cronphase", path, "--diff"], cwd=root, capture_output=True
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                applied = subprocess.run(
+                    ["git", "-c", "core.autocrlf=false", "apply", "-"], cwd=tmp, input=result.stdout, capture_output=True
+                )
+                self.assertEqual(applied.returncode, 0, applied.stderr)
+                with open(path, "rb") as f:
+                    changed = f.read().decode("utf-8")
+                self.assertNotEqual(changed, text)
+                self.assertEqual(changed.split("/bin/b.sh")[1], text.split("/bin/b.sh")[1])
+
     def test_derive_job_name_strips_full_annotations(self):
         jobs = parse_manifest(
             "0 0 * * * /usr/local/bin/db_sync.sh # @weight=4.5 @window=00:00-04:00\n"
@@ -264,7 +318,6 @@ on:
         self.assertEqual(gh_jobs[0].name, "CI / Nightly (Prod)")
 
     def test_cli_cp1252_sparkline_fallback_and_decode_error(self):
-        import tempfile
 
         raw_bytes = io.BytesIO()
         wrapper = io.TextIOWrapper(raw_bytes, encoding="cp1252")
